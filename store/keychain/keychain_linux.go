@@ -79,23 +79,14 @@ type secretService interface {
 // the concrete secret service must satisfy the interface the store depends on.
 var _ secretService = (*kc.SecretService)(nil)
 
-// newService dials a fresh secret service bound to ctx (see [kc.NewService] for
-// what ctx bounds). It is a package var so tests can substitute a fake;
-// production always returns a real [kc.SecretService].
-var newService = func(ctx context.Context) (secretService, error) { return kc.NewService(ctx) }
+var newService = func(ctx, lifetime context.Context) (secretService, error) {
+	return kc.NewServiceWithLifetime(ctx, lifetime)
+}
 
-// operationService dials a fresh secret service for a store operation. It
-// detaches the connection from ctx's cancellation with [context.WithoutCancel]
-// (values are preserved), so a caller's already-cancelled or expired context —
-// for example one handed to a best-effort cleanup Delete, or Go's t.Context()
-// during test cleanup — does not tear the fresh connection down mid-operation.
-// This matches the macOS/Windows backends, which do not abort an in-flight
-// operation on ctx cancellation, keeping behavior consistent across platforms.
-//
-// The eager availability probe deliberately does NOT use this: it passes its ctx
-// straight to newService so construction stays bounded and cancellable.
+// A caller can cancel setup. Once connected, CloseSession must still be able
+// to release an open session after the operation times out.
 func operationService(ctx context.Context) (secretService, error) {
-	return newService(context.WithoutCancel(ctx))
+	return newService(ctx, context.WithoutCancel(ctx))
 }
 
 // Causes wrapped under the exported [ErrKeychainUnavailable] sentinel. They are
@@ -153,7 +144,7 @@ func ensureAvailable(ctx context.Context) error {
 		defer cancel()
 	}
 
-	service, err := newService(ctx)
+	service, err := newService(ctx, ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %w: %w", ErrKeychainUnavailable, errSessionBusUnavailable, err)
 	}

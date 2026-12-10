@@ -101,19 +101,45 @@ var ErrNoSessionBus = errors.New("no D-Bus session bus available")
 // socket dial fails immediately when the socket is missing or unaccepting, and
 // the pre-dial stat covers the common stale-address case.
 func NewService(ctx context.Context) (*SecretService, error) {
+	return NewServiceWithLifetime(ctx, ctx)
+}
+
+// NewServiceWithLifetime bounds connection setup by ctx. After setup, lifetime
+// owns the connection so it can outlive an operation for deferred session cleanup.
+// As with NewService, godbus performs the raw socket dial before applying a context.
+func NewServiceWithLifetime(ctx, lifetime context.Context) (*SecretService, error) {
+	ctx, cancel := callContext(ctx)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if paths, missing := sessionBusMissingSocket(); missing {
 		return nil, fmt.Errorf("%w: no session bus socket exists (%s)", ErrNoSessionBus, paths)
 	}
-	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(ctx))
+	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(lifetime))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNoSessionBus, err)
 	}
-	if err := conn.Auth(nil); err != nil {
+	// Auth and Hello have no context argument. Closing this private connection
+	// interrupts either read and releases any pending subscription call.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	service, err := handshake(conn)
+	stop()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		_ = conn.Close()
+		return nil, err
+	}
+	return service, nil
+}
+
+func handshake(conn *dbus.Conn) (*SecretService, error) {
+	if err := conn.Auth(nil); err != nil {
 		return nil, fmt.Errorf("failed to authenticate to dbus session bus: %w", err)
 	}
 	if err := conn.Hello(); err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("failed to complete dbus Hello handshake: %w", err)
 	}
 	signalCh := make(chan *dbus.Signal, 16)
@@ -124,7 +150,6 @@ func NewService(ctx context.Context) (*SecretService, error) {
 		dbus.WithMatchInterface("org.freedesktop.Secret.Prompt"),
 		dbus.WithMatchMember("Completed"),
 	); err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("failed to subscribe to prompt completion signals: %w", err)
 	}
 	return &SecretService{conn: conn, signalCh: signalCh}, nil

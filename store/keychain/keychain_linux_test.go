@@ -208,7 +208,7 @@ func withFakeService(t *testing.T, fake *fakeService) {
 	t.Helper()
 	orig := newService
 	t.Cleanup(func() { newService = orig })
-	newService = func(context.Context) (secretService, error) {
+	newService = func(context.Context, context.Context) (secretService, error) {
 		fake.opened.Add(1)
 		return fake, nil
 	}
@@ -875,7 +875,7 @@ func TestNewProbeNoSessionBus(t *testing.T) {
 	orig := newService
 	t.Cleanup(func() { newService = orig })
 	dialErr := errors.New("dbus: dial failed")
-	newService = func(context.Context) (secretService, error) { return nil, dialErr }
+	newService = func(context.Context, context.Context) (secretService, error) { return nil, dialErr }
 
 	_, err := New(t.Context(), "com.test.test", "test", func(_ context.Context, _ secrets.ID) secrets.Secret {
 		return &mocks.MockCredential{}
